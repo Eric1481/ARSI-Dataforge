@@ -16,7 +16,16 @@ python -m data_designer.pipelines.fault_diagnosis --afd-root $afd --dataset $dat
 - 题包应含 `public/candidates.jsonl`、`public/<id>/worker-N/...` 和 `private/evaluation.jsonl`。仅接收 `fd_fault_library` 的 `raw` 自动题包，`file` 须等于题号，保留所有文件的相对路径。旧 ZIP 附件、仅模式清单或混合 3MS 数据需先重新生成 FD 专项题包。
 - 默认按 seed 和唯一 `group_id` 的摘要排序，验证与保留各取约 20%（至少一题），其余用于搜索。没有按故障模式分层。固定正式分区时以 `--split-plan <文件>` 替代 `--seed 42`，提供含 `search_train`、`validation`、`holdout` 三个非空 ID 数组的 JSON，要求无重叠且完整覆盖。
 - 只有一两题时，以 `--smoke` 替代 `--seed 42`。全部进入搜索集，清单标记 `smoke_only=true`，不可用于候选选择或晋升。
-- 当前在内存中构包。最多 10,000 个 ZIP 成员（含 3 个元数据文件），每项最多 64 MiB，压缩前和压缩后各最多 256 MiB。超过限制时停止。按独立事故和已冻结分区拆分后再构建，不得把同一事故分到不同集合。
+
+## FD 日志容量
+
+FD 出包和回读默认允许 50,000 个 ZIP 成员（含 3 个元数据文件），单个文件最多 64 MiB。全部成员的未压缩大小和最终 ZIP 文件大小各限 2,048 MiB。其他场景的默认限制保持不变。
+
+保留原始日志目录。出包时程序自动压缩各文件，提前把目录替换成 ZIP 会改变 AFD 校验的附件摘要。程序在内存中构包，回读前释放原始附件数据，仍需为压缩包和展开内容预留内存与磁盘空间。
+
+如需调整总容量，可在原命令后追加 `--max-package-size-mb 4096`，单位为 MiB，值须为正整数。该参数同时调整压缩前和压缩后的上限，不改变单文件和成员数量限制。若提示成员数量或单文件超限，增大总容量无效。
+
+命令输出和 `quality_report.json` 中的 `log_bytes` 为原始日志字节数，`uncompressed_bytes` 包含 ZIP 中的元数据，`zip_bytes` 为最终 ZIP 字节数。下游读取较大的 FD 包时，需在可信配置中显式指定对应的 ZIP 读取上限。通用读取器仍默认限制为 10,000 个成员和 256 MiB。
 
 ## 交付和验证
 

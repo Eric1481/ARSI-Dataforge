@@ -9,10 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from data_designer.pipelines import fault_diagnosis as fd
 from data_designer.pipelines.fault_diagnosis import build, package, sha, split_tasks
 
 
-def fixture_dataset(root, count=5):
+def fixture_dataset(root, count=5, *, log_size=4):
     cases, cards = {}, {}
     for i in range(count):
         key = f"Q{i}"
@@ -20,7 +21,7 @@ def fixture_dataset(root, count=5):
         name = b"worker-0/job/log.bin"
         path = root / "public" / key / name.decode()
         path.parent.mkdir(parents=True)
-        data = bytes([i]) + b"\xff\r\n"
+        data = (bytes([i]) + b"\xff\r\n").ljust(log_size, b"x")
         path.write_bytes(data)
         log_digest = hashlib.sha256(
             len(name).to_bytes(8, "big") + name + hashlib.sha256(data).digest()
@@ -104,6 +105,91 @@ def test_split_and_input_fail_closed(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
+def test_fd_zip_limits_apply_to_round_trip(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    data = fixture_dataset(src, 1, log_size=fd.MIB + 1)
+    reader = package.read_env_package_zip_bytes
+    calls = []
+
+    def read(archive, **kwargs):
+        calls.append(kwargs)
+        return reader(archive, **kwargs)
+
+    monkeypatch.setattr(package, "read_env_package_zip_bytes", read)
+    for name, options, limit in (
+        ("default", {}, 2048),
+        ("custom", {"max_package_size_mb": 2}, 2),
+    ):
+        out = tmp_path / name
+        record = build(src, out, load_dataset=lambda _: data, smoke=True, **options)
+        assert calls[-1] == dict(
+            max_members=50_000,
+            max_member_bytes=64 * fd.MIB,
+            max_uncompressed_bytes=limit * fd.MIB,
+            max_compressed_bytes=limit * fd.MIB,
+        )
+        quality = record["quality"]
+        assert quality["log_bytes"] == fd.MIB + 1
+        assert quality["uncompressed_bytes"] > quality["log_bytes"]
+        assert quality["zip_bytes"] == (out / "package.zip").stat().st_size
+    assert (tmp_path / "default/package.zip").read_bytes() == (
+        tmp_path / "custom/package.zip"
+    ).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "limit,log_size,error",
+    [
+        (0, 4, "positive integer"),
+        (-1, 4, "positive integer"),
+        (1, 1048577, "uncompressed size at evidence/Q0/.*1048577 bytes.*1048576 bytes"),
+        (1, 1048576, "uncompressed size including metadata"),
+    ],
+)
+def test_fd_package_size_limit(tmp_path, limit, log_size, error):
+    src, out = tmp_path / "src", tmp_path / "out"
+    data = fixture_dataset(src, 1, log_size=log_size)
+    with pytest.raises(ValueError, match=error):
+        build(
+            src, out, load_dataset=lambda _: data, smoke=True, max_package_size_mb=limit
+        )
+    assert not out.exists()
+
+
+def test_fd_member_limits(tmp_path, monkeypatch):
+    src, out = tmp_path / "src", tmp_path / "out"
+    data = fixture_dataset(src)
+    monkeypatch.setattr(fd, "FD_MAX_MEMBERS", 7)
+    with pytest.raises(ValueError, match="member count at evidence/Q4/.*8 > 7"):
+        build(src, out, load_dataset=lambda _: data)
+    monkeypatch.setattr(fd, "FD_MAX_MEMBER_BYTES", 3)
+    with pytest.raises(
+        ValueError, match="member size at evidence/Q0/.*4 bytes.*3 bytes"
+    ):
+        build(src, out, load_dataset=lambda _: data)
+    assert not out.exists()
+
+
+def test_fd_zip_rejects_oversize_archive_and_mismatched_content(tmp_path, monkeypatch):
+    src, out = tmp_path / "src", tmp_path / "out"
+    data = fixture_dataset(src)
+    with monkeypatch.context() as patch:
+        patch.setattr(package, "deterministic_zip_bytes", lambda _: bytes(fd.MIB + 1))
+        with pytest.raises(ValueError, match="compressed size.*1048577 bytes"):
+            build(src, out, load_dataset=lambda _: data, max_package_size_mb=1)
+    reader = package.read_env_package_zip_bytes
+
+    def changed(archive, **kwargs):
+        files = reader(archive, **kwargs)
+        files["evidence/Q0/worker-0/job/log.bin"] = b"oops"
+        return files
+
+    monkeypatch.setattr(package, "read_env_package_zip_bytes", changed)
+    with pytest.raises(ValueError, match="ZIP round trip failed"):
+        build(src, out, load_dataset=lambda _: data)
+    assert not out.exists()
+
+
 def test_product_auto_cli(tmp_path):
     """Use a real auto build if the trusted AFD checkout is available."""
     root = Path(__file__).resolve().parents[1]
@@ -135,6 +221,8 @@ def test_product_auto_cli(tmp_path):
             str(src),
             "--release-dir",
             str(out),
+            "--max-package-size-mb",
+            "2",
             "--smoke",
         ],
         cwd=root,
