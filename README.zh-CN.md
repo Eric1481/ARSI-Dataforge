@@ -149,6 +149,8 @@ python examples/envsynth_curator_e2e/run_example.py \
 
 如果没有 Gym，示例仍会构建并发布结构化环境包，并报告运行时验证不可用。前置条件和输出说明见[示例 README](examples/envsynth_curator_e2e/README.md)。无需 Curator 文档输入的终端环境示例见 [`examples/envsynth_terminal_e2e/`](examples/envsynth_terminal_e2e/)。
 
+已有 ai-fault-diagnose 的 FD 原始日志题包时，可用[FD 场景出包工具](docs/fd-raw-package.md)封存任务、原始附件、数据划分及私有评分卡。
+
 ### 常用 CLI 命令
 
 | 命令 | 用途 |
